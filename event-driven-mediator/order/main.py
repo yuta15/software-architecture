@@ -1,14 +1,12 @@
 import datetime
-from sqlalchemy import URL, create_engine, text, exc, bindparam
+from sqlalchemy import URL, create_engine, text, exc
 import threading
 import os
 
-import pika
-from pika.adapters.thread_safe_connection import Channel
-from pika.spec import Basic, BasicProperties
 from pydantic import ValidationError
+from mq_lib import ConnectionManager, Consumer, Delivery, Publisher
 
-from models import CreateOrderMessage, InventoryMessage, ReservationProducts
+from order.models import CreateOrderMessage, InventoryMessage, ReservationProducts
 
 
 # DBグローバル変数
@@ -33,72 +31,100 @@ MQ_PORT = os.environ["MQ_PORT"]
 MQ_USERNAME = os.environ["MQ_USERNAME"]
 MQ_PASSWORD = os.environ["MQ_PASSWORD"]
 EXCHANGE_NAME = os.environ["EXCHANGE_NAME"]
-ORDER_QUEUE_NAME = os.environ["ORDER_QUEUE_NAME"]
+ORDERS_QUEUE_NAME = os.getenv("ORDERS_QUEUE_NAME", "order_system.orders")
 
 # ROUTING KEY一覧
-INVENTORY_ROUTING_KEY = os.environ["INVENTORY_ROUTING_KEY"]
+INVENTORY_ROUTING_KEY = os.getenv("INVENTORY_ROUTING_KEY", "order_system.inventory")
 
 
 def main():
-    credential = pika.PlainCredentials(username=MQ_USERNAME, password=MQ_PASSWORD)
-    params = pika.ConnectionParameters(host=MQ_HOST, port=int(MQ_PORT), credentials=credential)
-    connection = pika.Connection(parameters=params)
-
-    channel = connection.channel()
-    channel.basic_qos(prefetch_count=100)
-    channel.basic_consume(
-        queue=ORDER_QUEUE_NAME,
-        on_message_callback=order_request,
-        auto_ack=False
-    )
-
+    manager = ConnectionManager(MQ_HOST, int(MQ_PORT), MQ_USERNAME, MQ_PASSWORD)
+    channel = None
+    consumer = None
     try:
+        channel = manager.generate_channel()
+        publisher = Publisher(channel, EXCHANGE_NAME, INVENTORY_ROUTING_KEY)
+        consumer = Consumer(channel, ORDERS_QUEUE_NAME)
+        consumer.consume(lambda delivery: order_request(delivery, publisher))
         threading.Event().wait()
     except KeyboardInterrupt:
-        connection.close()
+        pass
+    finally:
+        if consumer is not None:
+            consumer.stop()
+        try:
+            if channel is not None:
+                channel.close()
+        finally:
+            try:
+                manager.close()
+            finally:
+                ENGINE.dispose()
 
 
-def order_request(
-        channel:Channel,
-        method:Basic.Deliver,
-        properties:BasicProperties,
-        body:bytes
-    ) -> None:
+def order_request(delivery: Delivery, publisher: Publisher) -> None:
     try:
-        data = CreateOrderMessage.model_validate_json(body)
+        data = CreateOrderMessage.model_validate_json(delivery.body)
+        operation_id = delivery.properties.correlation_id
+        operation = data.operation
         with ENGINE.begin() as conn:
             try:
-                if not exist_order(conn, data.order_id):
+                if not has_history(conn, operation_id, operation):
                     insert_order(conn, data)
-                
-                if not exsit_order_items(conn, data.order_id, [product.product_id for product in data.products]):
                     insert_order_items(conn, data)
+                    insert_history(conn, operation_id, operation, data.order_id)
 
             except exc.IntegrityError:
                 print("重複スキップ. 処理は継続")
 
-        channel.basic_publish(
-            exchange=EXCHANGE_NAME,
-            routing_key=INVENTORY_ROUTING_KEY,
-            body=InventoryMessage(reservation_products=[
+        result = publisher.publish(
+            InventoryMessage(reservation_products=[
                 ReservationProducts(product_id=product.product_id, quantity=product.quantity)
                 for product in data.products
                 ]
-            ).model_dump_json()
+            ).model_dump_json(),
+            properties=delivery.properties,
         )
-        channel.basic_ack(delivery_tag=method.delivery_tag)
+        if result.confirmed:
+            delivery.ack()
+        else:
+            delivery.nack(requeue=True)
 
     except ValidationError:
         print("不正なメッセージを受け入れました。")
-        channel.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+        delivery.nack(requeue=False)
 
     except Exception:
         # 不正な値以外のエラーは一旦再度受け入れる方針
-        channel.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
+        if not delivery.settled:
+            delivery.nack(requeue=True)
 
 
-def exist_order(conn, operation_id, operation) -> bool:
-    query
+def has_history(conn, operation_id, operation) -> bool:
+    query = text("""
+        SELECT EXISTS (
+            SELECT 1 FROM order_operation_history
+            WHERE operation_id = :operation_id
+            AND operation = :operation
+        );
+    """)
+    return conn.execute(query, {"operation_id": operation_id, "operation": operation}).scalar_one()
+
+
+def insert_history(conn, operation_id, operation, order_id) -> None:
+    query = text("""
+        INSERT INTO order_operation_history (operation_id, operation, order_id)
+        VALUES (:operation_id, :operation, :order_id);
+    """)
+    conn.execute(
+        query,
+        {
+            "operation_id":operation_id,
+            "operation":operation,
+            "order_id":order_id
+        }
+    )
+
 
 def insert_order(conn, data:CreateOrderMessage) -> None:
     order_query = text(
@@ -116,6 +142,7 @@ def insert_order(conn, data:CreateOrderMessage) -> None:
         }
     )
 
+
 def insert_order_items(conn, data:CreateOrderMessage) -> None:
     order_item_query = text(
         """
@@ -130,7 +157,7 @@ def insert_order_items(conn, data:CreateOrderMessage) -> None:
                 "order_id": str(data.order_id),
                 "product_id": str(item.product_id),
                 "name": item.product_name,
-                "count": int(item.count),
+                "count": int(item.quantity),
                 "price": int(item.amount)
             } for item in data.products
         ]

@@ -1,36 +1,45 @@
-import pika
+"""Small local example using mq_lib."""
 
-def main():
-    crednetials = pika.PlainCredentials(username="user", password="password")
-    params = pika.ConnectionParameters("localhost", credentials=crednetials)
-    connection = pika.Connection(parameters=params)
-    channel = connection.channel()
+from threading import Event
 
-    for _ in range(1000000000):
-        channel.basic_publish("order.event", "event.inventory", body="Hello From Python")
-    connection.close()
-    # pop_queue()
+from mq_lib import ConnectionManager, Consumer, Publisher, declare_direct_queue, declare_queue
 
 
-def pop_queue():
-    crednetials = pika.PlainCredentials(username="user", password="password")
-    params = pika.ConnectionParameters("localhost", credentials=crednetials)
-    connection = pika.Connection(parameters=params)
-    channel = connection.channel()
+def main() -> None:
+    manager = ConnectionManager("localhost", 5672, "user", "password")
+    channel = manager.generate_channel()
+    try:
+        declare_direct_queue(channel, "order.event", "event.inventory", "event.inventory")
+        publisher = Publisher(channel, "order.event", "event.inventory")
+        for _ in range(1000000000):
+            result = publisher.publish("Hello From Python")
+            if not result.confirmed:
+                raise RuntimeError(f"publish failed: {result.status.value}")
+    finally:
+        channel.close()
+        manager.close()
 
-    channel.queue_declare("testqueue", durable=True)
-    method, properties, body = channel.basic_get("testqueue", auto_ack=False)
 
+def pop_queue() -> None:
+    manager = ConnectionManager("localhost", 5672, "user", "password")
+    channel = manager.generate_channel()
+    received = Event()
 
-    if method:
+    def on_message(delivery) -> None:
+        print(delivery.properties)
+        print(delivery.body)
+        delivery.ack()
+        received.set()
 
-        print(method)
-        print(properties)
-        print(body)
-
-        channel.basic_ack(method.delivery_tag)
-
-    connection.close()
+    consumer = Consumer(channel, "testqueue")
+    try:
+        declare_queue(channel, "testqueue")
+        consumer.consume(on_message)
+        received.wait(timeout=10)
+    finally:
+        consumer.stop()
+        channel.close()
+        manager.close()
 
 
 if __name__ == "__main__":

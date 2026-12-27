@@ -1,4 +1,4 @@
-FROM python:3.13-slim
+FROM python:3.14-slim
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
@@ -8,6 +8,9 @@ COPY ./pyproject.toml uv.lock ./
 
 RUN uv sync --locked --no-dev --group api
 
-COPY ./inventory .
+COPY ./api ./api
+COPY ./mq_lib ./mq_lib
 
-CMD ["uv", "run", "--no-sync", "main.py"]
+EXPOSE 8000
+
+CMD ["uv", "run", "--no-sync", "uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
