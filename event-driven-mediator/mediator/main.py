@@ -2,7 +2,7 @@ import threading
 import os
 
 from pydantic import ValidationError
-from mq_lib import ConnectionManager, Consumer, Delivery, Publisher
+from mq_lib import ConnectionManager, Consumer, Delivery, Publisher, declare_direct_queue
 
 from mediator.models import Operation, MessageBody
 
@@ -14,9 +14,10 @@ MQ_USERNAME = os.environ["MQ_USERNAME"]
 MQ_PASSWORD = os.environ["MQ_PASSWORD"]
 EXCHANGE_NAME = os.environ["EXCHANGE_NAME"]
 MEDIATOR_QUEUE_NAME = os.getenv("MEDIATOR_QUEUE_NAME", "order_system.mediator")
+MEDIATOR_ROUTING_KEY = os.environ["MEDIATOR_ROUTING_KEY"]
 
 # ROUTING KEY一覧
-ORDER_ROUTING_KEY = os.getenv("ORDER_ROUTING_KEY", "order_system.orders")
+ORDER_ROUTING_KEY = os.getenv("ORDER_ROUTING_KEY", "order_system.order")
 PAYMENT_ROUTING_KEY = os.getenv("PAYMENT_ROUTING_KEY", "order_system.payment")
 SHIP_ROUTING_KEY = os.getenv("SHIP_ROUTING_KEY", "order_system.ship")
 INVENTORY_ROUTING_KEY = os.getenv("INVENTORY_ROUTING_KEY", "order_system.inventory")
@@ -36,6 +37,7 @@ def main():
     consumer = None
     try:
         channel = manager.generate_channel()
+        declare_direct_queue(channel, EXCHANGE_NAME, MEDIATOR_QUEUE_NAME, MEDIATOR_ROUTING_KEY)
         publishers = {
             routing_key: Publisher(channel, EXCHANGE_NAME, routing_key)
             for routing_key in set(MAPPING.values())
@@ -66,12 +68,14 @@ def mediate_message(delivery: Delivery, publishers: dict[str, Publisher]) -> Non
         delivery.nack(requeue=False)
         return
 
+    print(f"Mediator処理開始: operation_id:{delivery.properties.correlation_id} operation:{data.operation}")
     try:
         result = publishers[routing_key].publish(
             delivery.body, properties=delivery.properties,
         )
         if result.confirmed:
             delivery.ack()
+            print(f"Mediator処理完了: operation_id:{delivery.properties.correlation_id} operation:{data.operation}")
         else:
             delivery.nack(requeue=True)
     except Exception:

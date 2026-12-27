@@ -4,7 +4,7 @@ import threading
 import os
 
 from pydantic import ValidationError
-from mq_lib import ConnectionManager, Consumer, Delivery, Publisher
+from mq_lib import ConnectionManager, Consumer, Delivery, Publisher, declare_direct_queue
 
 from order.models import CreateOrderMessage, InventoryMessage, ReservationProducts
 
@@ -31,7 +31,8 @@ MQ_PORT = os.environ["MQ_PORT"]
 MQ_USERNAME = os.environ["MQ_USERNAME"]
 MQ_PASSWORD = os.environ["MQ_PASSWORD"]
 EXCHANGE_NAME = os.environ["EXCHANGE_NAME"]
-ORDERS_QUEUE_NAME = os.getenv("ORDERS_QUEUE_NAME", "order_system.orders")
+ORDERS_QUEUE_NAME = os.getenv("ORDERS_QUEUE_NAME", "order_system.order")
+ORDER_ROUTING_KEY = os.environ["ORDER_ROUTING_KEY"]
 
 # ROUTING KEY一覧
 INVENTORY_ROUTING_KEY = os.getenv("INVENTORY_ROUTING_KEY", "order_system.inventory")
@@ -43,6 +44,7 @@ def main():
     consumer = None
     try:
         channel = manager.generate_channel()
+        declare_direct_queue(channel, EXCHANGE_NAME, ORDERS_QUEUE_NAME, ORDER_ROUTING_KEY)
         publisher = Publisher(channel, EXCHANGE_NAME, INVENTORY_ROUTING_KEY)
         consumer = Consumer(channel, ORDERS_QUEUE_NAME)
         consumer.consume(lambda delivery: order_request(delivery, publisher))
@@ -67,6 +69,7 @@ def order_request(delivery: Delivery, publisher: Publisher) -> None:
         data = CreateOrderMessage.model_validate_json(delivery.body)
         operation_id = delivery.properties.correlation_id
         operation = data.operation
+        print(f"order処理開始: operation_id: {operation_id}, operation: {operation}")
         with ENGINE.begin() as conn:
             try:
                 if not has_history(conn, operation_id, operation):
@@ -87,8 +90,10 @@ def order_request(delivery: Delivery, publisher: Publisher) -> None:
         )
         if result.confirmed:
             delivery.ack()
+            print(f"Order処理完了: operation_id: {operation_id}, operation: {operation}")
         else:
             delivery.nack(requeue=True)
+            print(f"Order処理失敗: operation_id: {operation_id}, operation: {operation}")
 
     except ValidationError:
         print("不正なメッセージを受け入れました。")
@@ -162,3 +167,7 @@ def insert_order_items(conn, data:CreateOrderMessage) -> None:
             } for item in data.products
         ]
     )
+
+
+if __name__ == "__main__":
+    main()

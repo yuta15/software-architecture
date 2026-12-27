@@ -17,6 +17,10 @@ ENV = {
     "MQ_USERNAME": "test",
     "MQ_PASSWORD": "test",
     "EXCHANGE_NAME": "events",
+    "MEDIATOR_ROUTING_KEY": "mediator",
+    "ORDER_ROUTING_KEY": "orders",
+    "INVENTORY_ROUTING_KEY": "inventory",
+    "INVENTORY_QUEUE_NAME": "inventory",
     "DB_HOST": "localhost",
     "DB_PORT": "3306",
     "DB_USERNAME": "test",
@@ -58,6 +62,7 @@ class MqIntegrationTests(unittest.TestCase):
         with patch.dict(os.environ, ENV):
             cls.mediator = importlib.import_module("mediator.main")
             cls.order = importlib.import_module("order.main")
+            cls.inventory = importlib.import_module("inventory.main")
 
     def test_mediator_acks_only_after_confirmed_forward(self):
         route = self.mediator.ORDER_ROUTING_KEY
@@ -102,6 +107,22 @@ class MqIntegrationTests(unittest.TestCase):
         with patch.object(settings, "declare_direct_queue") as declare:
             settings.initialize_mq(object())
         self.assertEqual(declare.call_args_list[0].args[3], "custom.mediator")
+
+    def test_inventory_update_uses_stock_count_and_string_product_id(self):
+        class FakeConnection:
+            def execute(self, query, parameters):
+                self.query = str(query)
+                self.parameters = parameters
+                return SimpleNamespace(rowcount=1)
+
+        conn = FakeConnection()
+        product_id = uuid4()
+        self.inventory.ensure_products(
+            conn,
+            [self.inventory.ReservationProducts(product_id=product_id, quantity=2)],
+        )
+        self.assertIn("stock_count >= :quantity", conn.query)
+        self.assertEqual(conn.parameters[0]["product_id"], str(product_id))
 
 
 class _FakeTransaction:

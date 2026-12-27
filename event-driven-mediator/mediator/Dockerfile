@@ -7,7 +7,7 @@ WORKDIR /app
 COPY ./pyproject.toml uv.lock ./
 
 RUN uv sync --locked --no-dev
-
+ENV PYTHONUNBUFFERED=1
 COPY ./mediator ./mediator
 COPY ./mq_lib ./mq_lib
 

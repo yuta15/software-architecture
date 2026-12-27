@@ -82,6 +82,13 @@ CREATE TABLE IF NOT EXISTS order_operation_history (
     FOREIGN KEY (order_id) REFERENCES orders(id)
 ) ENGINE=InnoDB;
 
+
+CREATE TABLE IF NOT EXISTS inventory_histories (
+    operation_id VARCHAR(36) NOT NULL,
+    operation VARCHAR(255) NOT NULL,
+    PRIMARY KEY (operation_id, operation)
+) ENGINE=InnoDB;
+
 -- ============================================
 -- Users
 -- ============================================
@@ -138,6 +145,10 @@ GRANT SELECT, INSERT
 
 GRANT SELECT, INSERT, UPDATE
     ON order_system.inventories
+    TO 'inventory_user'@'%';
+
+GRANT SELECT, INSERT, UPDATE
+    ON order_system.inventory_histories
     TO 'inventory_user'@'%';
 
 

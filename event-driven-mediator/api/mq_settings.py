@@ -12,7 +12,7 @@ MEDIATOR_QUEUE_NAME = os.getenv("MEDIATOR_QUEUE_NAME", "order_system.mediator")
 MEDIATOR_ROUTING_KEY = os.getenv("MEDIATOR_ROUTING_KEY", MEDIATOR_QUEUE_NAME)
 
 # Order
-ORDERS_QUEUE_NAME = os.getenv("ORDERS_QUEUE_NAME", "order_system.orders")
+ORDERS_QUEUE_NAME = os.getenv("ORDERS_QUEUE_NAME", "order_system.order")
 ORDER_ROUTING_KEY = os.getenv("ORDER_ROUTING_KEY", ORDERS_QUEUE_NAME)
 
 # Ship

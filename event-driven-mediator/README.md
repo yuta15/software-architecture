@@ -4,11 +4,14 @@
 
 ## 環境変数の置き場所
 
-- `docker-compose.yaml`: コンテナ間の接続先 (`MQ_HOST=queue` など)、公開ポート、起動順序を設定する。
-- `.env`: Exchange・Queue の名前と、サービス間で共有する RabbitMQ の認証情報を設定する。`MYSQL_ROOT_PASSWORD` もここで指定できる。
-- `api/.env`: API 固有の DB 認証情報と `MEDIATOR_ROUTING_KEY` を設定する。
+- `.env`: DB・RabbitMQ の接続先、RabbitMQ の認証情報、Exchange・Queue・Routing Key の名前など、サービス間で共有する設定を置く。
+- `api/.env`: API 専用の DB 認証情報を置く。
+- `order/.env`: Order ワーカー専用の DB 認証情報を置く。
+- `inventory/.env`: Inventory ワーカー専用の DB 認証情報を置く。
+- `docker-compose.yaml`: 各サービスに共通の `.env` と必要な専用 `.env` を読み込み、公開ポートと起動順序を設定する。`MYSQL_ROOT_PASSWORD` も Compose の変数展開で指定できる。
 
-API サービスは `.env`、`api/.env` の順に読み込む。Compose はルートの `.env` を `${...}` の展開にも使うが、コンテナへ渡すには `env_file` の指定が必要。
+API、Order、Inventory は共通の `.env` と各サービスの `.env` をこの順に読み込む。Mediator は共通の `.env` のみを使う。Compose はルートの `.env` を `${...}` の展開にも使うが、コンテナへ渡すには `env_file` の指定が必要。
+Compose は RabbitMQ と MySQL の healthcheck 完了後に依存サービスを起動する。
 
 RabbitMQ の接続、publish、consume は `mq_lib` を使う。API は broker の送信確認後に
 202 を返し、Mediator と Order は次のキューへの送信確認後に受信メッセージを ack する。

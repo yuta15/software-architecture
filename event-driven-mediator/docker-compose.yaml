@@ -27,6 +27,11 @@ services:
       - "127.0.0.1:3306:3306"
     volumes:
       - database_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
   api:
     build:
@@ -35,16 +40,49 @@ services:
     env_file:
       - .env
       - api/.env
-    environment:
-      MQ_HOST: queue
-      MQ_PORT: "5672"
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
       queue:
         condition: service_healthy
       database:
-        condition: service_started
+        condition: service_healthy
+
+  mediator:
+    build:
+      context: .
+      dockerfile: mediator/Dockerfile
+    env_file:
+      - .env
+    depends_on:
+      queue:
+        condition: service_healthy
+
+  order:
+    build:
+      context: .
+      dockerfile: order/Dockerfile
+    env_file:
+      - .env
+      - order/.env
+    depends_on:
+      queue:
+        condition: service_healthy
+      database:
+        condition: service_healthy
+
+  inventory:
+    build:
+      context: .
+      dockerfile: inventory/Dockerfile
+    env_file:
+      - .env
+      - inventory/.env
+    depends_on:
+      queue:
+        condition: service_healthy
+      database:
+        condition: service_healthy
 
 volumes:
   queue_data:
