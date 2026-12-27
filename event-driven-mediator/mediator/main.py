@@ -1,12 +1,10 @@
 import threading
 import os
 
-import pika
-from pika.adapters.thread_safe_connection import Channel
-from pika.spec import Basic, BasicProperties
 from pydantic import ValidationError
+from mq_lib import ConnectionManager, Consumer, Delivery, Publisher
 
-from models import Operation, MessageBody
+from mediator.models import Operation, MessageBody
 
 
 # MQ接続情報
@@ -15,13 +13,13 @@ MQ_PORT = os.environ["MQ_PORT"]
 MQ_USERNAME = os.environ["MQ_USERNAME"]
 MQ_PASSWORD = os.environ["MQ_PASSWORD"]
 EXCHANGE_NAME = os.environ["EXCHANGE_NAME"]
-MEDIATOR_QUEUE_NAME = os.environ["MEDIATOR_QUEUE_NAME"]
+MEDIATOR_QUEUE_NAME = os.getenv("MEDIATOR_QUEUE_NAME", "order_system.mediator")
 
 # ROUTING KEY一覧
-ORDER_ROUTING_KEY = os.environ["ORDER_ROUTING_KEY"]
-PAYMENT_ROUTING_KEY = os.environ["PAYMENT_ROUTING_KEY"]
-SHIP_ROUTING_KEY = os.environ["SHIP_ROUTING_KEY"]
-INVENTORY_ROUTING_KEY = os.environ["INVENTORY_ROUTING_KEY"]
+ORDER_ROUTING_KEY = os.getenv("ORDER_ROUTING_KEY", "order_system.orders")
+PAYMENT_ROUTING_KEY = os.getenv("PAYMENT_ROUTING_KEY", "order_system.payment")
+SHIP_ROUTING_KEY = os.getenv("SHIP_ROUTING_KEY", "order_system.ship")
+INVENTORY_ROUTING_KEY = os.getenv("INVENTORY_ROUTING_KEY", "order_system.inventory")
 
 # OperationとROUTING KEYのマッピング
 MAPPING = {
@@ -33,42 +31,52 @@ MAPPING = {
 
 
 def main():
-    credential = pika.PlainCredentials(username=MQ_USERNAME, password=MQ_PASSWORD)
-    params = pika.ConnectionParameters(host=MQ_HOST, port=int(MQ_PORT), credentials=credential)
-    connection = pika.Connection(parameters=params)
-
-    channel = connection.channel()
-    channel.basic_qos(prefetch_count=100)
-    channel.basic_consume(
-        queue=MEDIATOR_QUEUE_NAME,
-        on_message_callback=mediate_message,
-        auto_ack=False
-    )
-
+    manager = ConnectionManager(MQ_HOST, int(MQ_PORT), MQ_USERNAME, MQ_PASSWORD)
+    channel = None
+    consumer = None
     try:
+        channel = manager.generate_channel()
+        publishers = {
+            routing_key: Publisher(channel, EXCHANGE_NAME, routing_key)
+            for routing_key in set(MAPPING.values())
+        }
+        consumer = Consumer(channel, MEDIATOR_QUEUE_NAME)
+        consumer.consume(lambda delivery: mediate_message(delivery, publishers))
         threading.Event().wait()
     except KeyboardInterrupt:
-        connection.close()
+        pass
+    finally:
+        if consumer is not None:
+            consumer.stop()
+        try:
+            if channel is not None:
+                channel.close()
+        finally:
+            manager.close()
 
 
-def mediate_message(channel:Channel, method:Basic.Deliver, properties:BasicProperties, body:bytes) -> None:
+def mediate_message(delivery: Delivery, publishers: dict[str, Publisher]) -> None:
     """
     OPERATIONの内容を確認し適切あんQUEUEに配信する。
     """
     try:
-        data = MessageBody.model_validate_json(body)
+        data = MessageBody.model_validate_json(delivery.body)
         routing_key = get_routing_key(data.operation)
+    except (ValidationError, ValueError):
+        delivery.nack(requeue=False)
+        return
 
-        channel.basic_publish(exchange=EXCHANGE_NAME, routing_key=routing_key, body=body)
-        channel.basic_ack(delivery_tag=method.delivery_tag)
-
-    except ValidationError:
-        print("不正なメッセージに設定されています")
-        channel.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
-
-    except NotImplementedError:
-        print("対応していないOrderが要求されました")
-        channel.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+    try:
+        result = publishers[routing_key].publish(
+            delivery.body, properties=delivery.properties,
+        )
+        if result.confirmed:
+            delivery.ack()
+        else:
+            delivery.nack(requeue=True)
+    except Exception:
+        if not delivery.settled:
+            delivery.nack(requeue=True)
 
 
 def get_routing_key(operation:Operation) -> str:

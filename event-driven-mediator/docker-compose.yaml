@@ -1,4 +1,22 @@
 services:
+  queue:
+    build:
+      context: .
+      dockerfile: queue/Dockerfile
+    environment:
+      RABBITMQ_DEFAULT_USER: ${MQ_USERNAME:-app}
+      RABBITMQ_DEFAULT_PASS: ${MQ_PASSWORD:-app_password}
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - queue_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
   database:
     build:
       context: .
@@ -10,5 +28,24 @@ services:
     volumes:
       - database_data:/var/lib/mysql
 
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    env_file:
+      - .env
+      - api/.env
+    environment:
+      MQ_HOST: queue
+      MQ_PORT: "5672"
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      queue:
+        condition: service_healthy
+      database:
+        condition: service_started
+
 volumes:
+  queue_data:
   database_data:

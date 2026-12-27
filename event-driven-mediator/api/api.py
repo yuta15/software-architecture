@@ -3,11 +3,24 @@ from fastapi import APIRouter, Request, HTTPException
 from uuid import uuid4
 
 from sqlalchemy import text, bindparam
+from pika import BasicProperties
+from mq_lib import Publisher
 
 import api.models as models
 
 
 router = APIRouter()
+
+
+def publish_or_unavailable(
+    publisher: Publisher, body: str, properties: BasicProperties,
+) -> None:
+    result = publisher.publish(body, properties=properties)
+    if not result.confirmed:
+        raise HTTPException(
+            status_code=503,
+            detail=f"message publish {result.status.value}",
+        )
 
 
 @router.get("/products")
@@ -58,14 +71,25 @@ def create_order(request:Request, body:models.CreateOrderRequest) -> models.Crea
                 quantity=items[row["product_id"]].quantity
             ))
 
+        """
+        TODO:   operation_idを生成して渡すようにする。
+                オペレーション全体で処理全体を判別するためのIDを作成しpropertiesに設定して送信する。
+                これにより、各WORKERに対してoperation_idを共有する。
+        """
         order_id = uuid4()
-        request.app.state.channel.basic_publish(
-            exchange = request.app.state.settings["exchange_name"],
-            routing_key = request.app.state.settings["routing_key"],
-            body = models.CreateOrderMessage(order_id=order_id, products=message_items).model_dump_json()
+        operation_id = uuid4()
+        publish_or_unavailable(
+            request.app.state.publisher,
+            models.CreateOrderMessage(order_id=order_id, products=message_items).model_dump_json(),
+            BasicProperties(
+                correlation_id=str(operation_id),
+                content_type="application/json",
+            ),
         )
 
         return models.CreateOrderResponse(order_id=order_id)
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(status_code=500, detail="internal server error")
 
@@ -114,10 +138,14 @@ def payment(request:Request, order_id:UUID) -> None:
 
         if row is None:
             raise HTTPException(status_code=404, detail="specified order is not found")
-        request.app.state.channel.basic_publish(
-            exchange = request.app.state.settings["exchange_name"],
-            routing_key = request.app.state.settings["routing_key"],
-            body = models.PaymentMessage(**row).model_dump_json()
+        operation_id = uuid4()
+        publish_or_unavailable(
+            request.app.state.publisher,
+            models.PaymentMessage(**row).model_dump_json(),
+            BasicProperties(
+                correlation_id=str(operation_id),
+                content_type="application/json",
+            ),
         )
         return
     except HTTPException as e:

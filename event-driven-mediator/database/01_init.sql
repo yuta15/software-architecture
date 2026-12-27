@@ -127,7 +127,7 @@ GRANT SELECT
     ON order_system.products
     TO 'order_user'@'%';
 
-GRANT SELECT
+GRANT SELECT, INSERT
     ON order_system.order_operation_history
     TO 'order_user'@'%';
 

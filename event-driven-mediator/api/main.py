@@ -1,8 +1,11 @@
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from sqlalchemy import URL, create_engine
-import pika
 from fastapi import FastAPI
 import os
+
+from api import mq_settings
+from api.api import router
+from mq_lib import ConnectionManager, Publisher
 
 
 # DBグローバル変数
@@ -16,7 +19,7 @@ DB_URL = URL.create(
     username=DB_USERNAME,
     password=DB_PASSWORD,
     host=DB_HOST,
-    port=DB_PORT,
+    port=int(DB_PORT),
     database=DATABASE_NAME
 )
 
@@ -27,28 +30,24 @@ MQ_USERNAME = os.environ["MQ_USERNAME"]
 MQ_PASSWORD = os.environ["MQ_PASSWORD"]
 
 EXCHANGE_NAME = os.environ["EXCHANGE_NAME"]
-ROUTING_KEY = os.environ["ROUTING_KEY"]
+ROUTING_KEY = mq_settings.MEDIATOR_ROUTING_KEY
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.engine = create_engine(DB_URL)
-    
-    credential = pika.PlainCredentials(username=MQ_USERNAME, password=MQ_PASSWORD)
-    params = pika.ConnectionParameters(host=MQ_HOST, credentials=credential)
-    connection = pika.Connection(parameters=params)
-    app.state.channel = connection.channel()
-    app.state.settings = {
-        "exchange_name": EXCHANGE_NAME,
-        "routing_key": ROUTING_KEY
-    }
-
-    yield
-
-    connection.close()
-    app.state.engine.dispose()
+    with ExitStack() as stack:
+        app.state.engine = create_engine(DB_URL)
+        stack.callback(app.state.engine.dispose)
+        manager = ConnectionManager(MQ_HOST, int(MQ_PORT), MQ_USERNAME, MQ_PASSWORD)
+        stack.callback(manager.close)
+        channel = manager.generate_channel()
+        stack.callback(channel.close)
+        mq_settings.initialize_mq(channel)
+        app.state.publisher = Publisher(channel, EXCHANGE_NAME, ROUTING_KEY)
+        yield
 
 
 app = FastAPI(lifespan=lifespan)
+app.include_router(router)
 
 
